@@ -280,7 +280,8 @@ h1 small{display:block;font-family:var(--en);font-size:.95rem;color:var(--soft);
 
   <p class="note">রেডিও আপনার পছন্দ শেখে: কোনটা শেষ পর্যন্ত শুনলেন, কোনটা বাদ দিলেন, কোনটা ভালো লাগল। সব তথ্য শুধু এই ফোনে থাকে।
     <button class="ghost" id="forget" type="button">ভুলে যাও · Reset</button>
-    <button class="ghost" id="theme" type="button" aria-label="Toggle dark mode">☾ / ☀</button></p>
+    <button class="ghost" id="theme" type="button" aria-label="Toggle dark mode">☾ / ☀</button>
+    <button class="ghost" id="house" type="button" aria-pressed="false" title="Keeps the music playing all day: screen stays awake, restarts if it stops">ঘর মোড · House mode: off</button></p>
   <div class="foot" aria-hidden="true"><svg><use href="#vine"/></svg></div>
 </div>
 
@@ -496,6 +497,14 @@ h1 small{display:block;font-family:var(--en);font-size:.95rem;color:var(--soft);
       rebuild() { if (build()) go(0); },
       next() { go(pos + 1, "skip"); }, prev() { go(pos - 1); }, jump(i) { go(i, "jump"); },
       toggle() { if (!yt) return; yt.getPlayerState() === 1 ? yt.pauseVideo() : yt.playVideo(); },
+      // house mode helpers: -2 = no player yet (offline, or the API has not loaded)
+      state() { try { return yt && yt.getPlayerState ? yt.getPlayerState() : -2; } catch { return -2; } },
+      resume() { try { if (yt && yt.playVideo) yt.playVideo(); } catch {} },
+      retry() { if (!yt) { ytReady = null; ensureYT(); } },
+      refreshMood() {   // follow the time of day when the listener has not picked a mood; shows up when the next queue is built
+        const g = guessMood(); if (g === guessed) return;
+        guessed = mood = g; o.onMood(mood, guessed);
+      },
       isLiked(q = queue[pos]) { return !!q && mem.liked.includes(q.key); },
       like() {
         const q = queue[pos]; if (!q) return;
@@ -612,6 +621,46 @@ $("theme").addEventListener("click", () => {
   H.dataset.theme = dark ? "light" : "dark";
   try { localStorage.setItem("surghor.theme", H.dataset.theme); } catch {}
 });
+
+/* ---- House mode: music all day. Starts by itself, keeps the screen awake, restarts if playback stalls or the network drops.
+   On/off is remembered ("surghor.house"); open the page with ?house=1 to force it on. ---- */
+(function house() {
+  const KEY = "surghor.house", btn = $("house");
+  let on = false, wake = null, timer = null, bad = 0;
+  const saved = () => { try { return localStorage.getItem(KEY) === "1"; } catch { return false; } };
+  const remember = (v) => { try { localStorage.setItem(KEY, v ? "1" : "0"); } catch {} };
+  function paint() { btn.setAttribute("aria-pressed", on); btn.textContent = on ? "ঘর মোড · House mode: on" : "ঘর মোড · House mode: off"; }
+  async function lock() {
+    try { if (on && !wake && "wakeLock" in navigator) { wake = await navigator.wakeLock.request("screen"); wake.addEventListener("release", () => { wake = null; }); } } catch {}
+  }
+  function tick() {
+    if (!on) return;
+    if (!picked) radio.refreshMood();
+    if (!radio.started) { start(); return; }
+    const s = radio.state();
+    if (s === 1 || s === 3) { bad = 0; return; }       // playing or buffering
+    bad++;
+    if (s === -2) radio.retry();                        // player never loaded: try again
+    else if (bad >= 6) { bad = 0; radio.jump(radio.pos + 1); }   // stuck for about a minute: skip the track
+    else radio.resume();                                // paused or cued: press play
+    if (bad >= 1) $("status").textContent = "ঘর মোড: গান আবার চালানো হচ্ছে… (ফোনে একবার টোকা দিলে চালু হবে)";
+  }
+  function set(v) {
+    on = v; remember(v); paint();
+    clearInterval(timer);
+    if (on) { lock(); bad = 0; timer = setInterval(tick, 10000); if (!radio.started) start(); }
+    else { try { wake && wake.release(); } catch {} wake = null; }
+  }
+  btn.addEventListener("click", () => set(!on));
+  document.addEventListener("visibilitychange", () => { if (on && document.visibilityState === "visible") { lock(); tick(); } });
+  window.addEventListener("online", () => { if (on) { radio.retry(); tick(); } });
+  // browsers block sound until the first touch; after a restart one tap anywhere starts the music
+  const firstTap = () => { if (on && radio.started && radio.state() !== 1) radio.resume(); };
+  document.addEventListener("pointerdown", firstTap, { passive: true });
+  if (new URLSearchParams(location.search).get("house") === "1") remember(true);
+  paint(); if (saved()) set(true);
+})();
+
 if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(() => {});
 </script>
 </body>
